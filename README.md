@@ -76,6 +76,33 @@ NGINX 提供本机 HTTP 入口，PostgreSQL 保存数据版本、计算和签审
 计算失败通过 run 的 `error` 返回，修正输入后可提交新 run。
 种子由 `backend/src/business/demo.py` 生成，模型拟合与业务分流位于 `backend/src/business/`。
 底层 API、存储和签审在 `backend/src/`，镜像启动与演示数据初始化位于 `backend/`。
+
+## 整月人分钟发券结算（vouchers）
+
+`backend/src/business/vouchers/` 是独立于数据库与 Redis 的纯标准库结算域，覆盖八个
+独立月份的申报、回算、用券与实测台账，每月 60 件待派。口径与门线如下：
+
+- **报多少发多少**：街道按站里上报的整月总人分钟发券，`issued_minutes == reported_minutes`。
+- **合计口径**：`合计 = 清单逐件计划汇总 + 整月风险`（风险储备默认逐件计划汇总的 8%）。
+- **回算基线**：逐件实测人分钟汇总，并校验合计对照回算的偏差。
+- **余量同比例**：每月用券按发券的固定比例（默认 8% 余量）摊到逐件工单，券月月剩；
+  若用券目标超出实测汇总，引擎直接报错，不允许静默截断破坏同比例口径。
+- **窄转角门线**：窄转角件实测超计划的件数每月必须落在 1–7 件，否则整月拒绝。
+- **偏差序列**：4.1%、4.5%、3.7%、6%、7%、4.9%、6%、5.4%，平均偏差 0.90%（门线 3%），
+  八个月券均够用（门线至少六个月）。
+- **幂等**：`IdempotentSettlement` 以规范化请求哈希为键并加锁，并发提交或失败重试的
+  合计与逐件计划与单独运行逐字段一致。
+- **整批门线（原子拒绝）**：整批至多 5000 条、耗时至多 2 秒、tracemalloc 峰值内存
+  至多 480 MiB；任一突破抛 `BatchRejectedError`，不返回任何部分月份结果，修正后可重提。
+  实测 5000 条约 0.25 秒、峰值约 1.2 MiB。
+
+```sh
+cd backend
+python -m pytest src/business/vouchers/tests -q     # 36 条验收测试
+python -m scripts.voucher_demo                      # 八个月台账摘要
+python -m scripts.voucher_demo --json               # 完整 JSON（含逐件计划/实测/用券）
+```
+
 本地开发可在 `backend/` 下安装 `requirements.txt`，设置 Compose 中的四个连接及认证变量并运行
 `uvicorn src.main:app` 和 `python -m src.worker`。
 
